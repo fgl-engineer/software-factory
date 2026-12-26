@@ -31,6 +31,9 @@ const (
 	CheckWorks   = "works"   // checked: it works
 	CheckWrong   = "wrong"   // checked: something's wrong; waiting to hear what
 	CheckFixing  = "fixing"  // a follow-up request was opened for what's wrong
+	// CheckNotNeeded: merged, and none of its steps needs the owner's eyes (only host work or what
+	// tests prove). It never waits and is never marked as checked.
+	CheckNotNeeded = "not_needed"
 )
 
 // Checklist is one request's checklist.
@@ -52,13 +55,14 @@ func (l *Log) SetSteps(issueRepo string, issue int, steps string) error {
 	return err
 }
 
-// AskCheck marks a merged request as waiting to be checked and records its thread, so its buttons
-// and replies still work after a restart (a merged request isn't loaded again).
-func (l *Log) AskCheck(issueRepo string, issue int, channel, threadTS string) error {
+// AskCheck records a merged request's thread, so its buttons and replies still work after a restart
+// (a merged request isn't loaded again), and puts it in state: CheckPending to wait for a check, or
+// CheckNotNeeded. A checklist that already has a state keeps it.
+func (l *Log) AskCheck(issueRepo string, issue int, channel, threadTS, state string) error {
 	_, err := l.db.Exec(`INSERT INTO checklists (issue_repo, issue, channel, thread_ts, state, updated_at) VALUES (?,?,?,?,?,?)
 		ON CONFLICT (issue_repo, issue) DO UPDATE SET channel=excluded.channel, thread_ts=excluded.thread_ts,
 		state=CASE WHEN state='' THEN excluded.state ELSE state END, updated_at=excluded.updated_at`,
-		issueRepo, issue, channel, threadTS, CheckPending, ts(time.Now()))
+		issueRepo, issue, channel, threadTS, state, ts(time.Now()))
 	return err
 }
 

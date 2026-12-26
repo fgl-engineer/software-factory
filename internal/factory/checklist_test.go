@@ -129,8 +129,10 @@ func checkRun(steps []checkStep) func(o claude.Opts) (*claude.Result, error) {
 	}
 }
 
-var widgetSteps = []checkStep{{Do: "Open Widgets & press <New>", Expect: "A widget appears", Link: "https://app.example.com/widgets"},
-	{Do: "Reload", Expect: "It's still there", Link: "https://elsewhere.test/x"}}
+// widgetSteps are two steps for the owner. Built from JSON so the fixture carries the owner key once
+// checkStep has it (owner steps: R1, R16 keeps old rows without it).
+var widgetSteps = stepsJSON(`[{"owner":"owner","do":"Open Widgets & press <New>","expect":"A widget appears","link":"https://app.example.com/widgets"},
+	{"owner":"owner","do":"Reload","expect":"It's still there","link":"https://elsewhere.test/x"}]`)
 
 // mergedFlow takes "Add widgets" (thread 100.1, issue 7) to merged and waits for its checklist.
 func mergedFlow(t *testing.T, steps []checkStep) (*flowEnv, slackbot.Message) {
@@ -184,7 +186,7 @@ func TestChecklistWorks(t *testing.T) {
 		t.Errorf("a link outside the live address was kept:\n%s", m.Text)
 	}
 	b, _ := json.Marshal(m.Blocks)
-	if len(m.Blocks) != 4 || !strings.Contains(string(b), `"action_id":"check_works"`) || !strings.Contains(string(b), `"action_id":"check_wrong"`) {
+	if len(m.Blocks) < 4 || !strings.Contains(string(b), `"action_id":"check_works"`) || !strings.Contains(string(b), `"action_id":"check_wrong"`) {
 		t.Errorf("blocks: %s", b)
 	}
 	rc := e.waitCall("final check", func(rc runCall) bool { return rc.schema == schemaBACheck })
@@ -196,7 +198,7 @@ func TestChecklistWorks(t *testing.T) {
 	e.c.NewRequest("C1", "U1", "300.1", "hey, what features were shipped today")
 	e.waitPost("shipped", inThread("300.1", "*1 request shipped today.* 1 to check"))
 	d := e.waitPost("detail", inThread("300.1", "<https://slack/x|Widgets>* (Test), merged "))
-	if len(d.Blocks) != 4 || !strings.Contains(d.Text, "A widget appears") {
+	if len(d.Blocks) < 4 || !strings.Contains(d.Text, "A widget appears") {
 		t.Errorf("detail: %+v", d)
 	}
 	if e.count(inThread("300.1", "Opened")) != 0 {
@@ -319,7 +321,7 @@ func TestShippedLongList(t *testing.T) {
 	for n := 1; n <= 60; n++ {
 		e.rl.AddRequest("t", "o/app1", n, "https://github.com/o/app1/issues/1", strings.Repeat("Long title ", 7), now)
 		e.rl.Merged("o/app1", n, now)
-		e.rl.AskCheck("o/app1", n, "C1", "9.9")
+		e.rl.AskCheck("o/app1", n, "C1", "9.9", runlog.CheckPending)
 	}
 	e.c.postToCheck("CLOG", "1.1")
 	bullets, detail := 0, 0

@@ -123,17 +123,33 @@ thread, its issue and its PRs. Only owners get an answer, and a `status` mention
 request (a longer message that starts with "status" still does). With `daily_report: "HH:MM"` (in
 `timezone`, default UTC) the same report goes to the log channel every day.
 
-**Checking what shipped.** With its final check the business analyst writes 1 to 6 steps: what to do
-on the live app and what should happen. When the request's PRs have merged, the steps are posted in
-its thread with two buttons (typing works too):
+**Checking what shipped.** With its final check the business analyst writes the check steps, each
+with an owner: `owner` (a quick look at a page, for the person who asked), `admin` (host work) or
+`tests` (what an automated test already proves, with the test named). The names shown are the first
+two of `step_owners` (default Owner and Admin). When the request's PRs have merged, its thread gets
+the owner's steps (at most 3, each with what to do and what to expect), a block of the admin's steps
+to copy and send, with the request and app at the top, and a "Covered by tests" list. The owner's
+steps come with two buttons (typing works too):
 
 - **Works** (or `works`): a check mark goes on the request's message and a comment on its issue.
 - **Something's wrong** (or `wrong: <what>`): the factory asks what, and the next reply, with any
   screenshots, opens a new request for the fix, linked both ways.
 
+The factory enforces the rules itself and says in the thread how many steps it left out and why:
+- a step with no owner, an unknown owner, or a tests step naming no test;
+- an owner step past the third;
+- an owner step with code, a command, an API path, a file name, a host or setup such as a migration
+  (host work moves to the admin block instead);
+- an owner step that changes real data without saying what and how to undo it.
+
+A request with no step left for the owner needs no check: its thread says why and shows the admin
+block and the tests, with no buttons. It never waits for a check, isn't marked as checked, and shows
+as "no check needed" in the shipped lists (state `not_needed`).
+
 The factory doesn't know when a deploy finishes; the message says to check once it's live. A repo's
 `live_url` in the config lets the steps link straight to pages. A link that isn't under one is
-dropped, so without it the steps only name the page. A request whose final check ran before this
+dropped, so without it the steps only name the page. Steps saved before owners existed are shown as
+they always were: all of them, with the buttons. A request whose final check ran before checklists
 existed gets the buttons and a link to its requirements, but no steps.
 
 Ask at the top level, in an app channel or the log channel:

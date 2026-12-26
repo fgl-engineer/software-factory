@@ -1125,7 +1125,7 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 			if err := c.writeReview(ctx, r, true); err != nil {
 				return err
 			}
-			if err := c.invoke(ctx, r, RoleBA, "final-check", finalCheckPrompt(r)+routeNote+mergedCheckNote(r), checkSchema, &check); err != nil {
+			if err := c.invoke(ctx, r, RoleBA, "final-check", c.finalCheckPrompt(r)+routeNote+mergedCheckNote(r), checkSchema, &check); err != nil {
 				return err
 			}
 			if check.Status == "pass" {
@@ -1154,19 +1154,27 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 }
 
 // finalCheckPrompt asks the business analyst to check the built change, diffing each repo
-// against its own base.
-func finalCheckPrompt(r *Request) string {
+// against its own base, and to write the check steps by owner.
+func (c *Coordinator) finalCheckPrompt(r *Request) string {
 	var diffs []string
 	for _, repo := range r.App.Repos {
 		diffs = append(diffs, fmt.Sprintf("%s (against upstream/%s): `%s/%s.stat`, `%s/%s.diff`",
 			repo.Name, repo.BaseBranch(), ReviewDir, repo.Name, ReviewDir, repo.Name))
 	}
+	owner, admin := c.ownerNames()
 	return fmt.Sprintf("The change is built and its checks pass. Compare it with the requirements you wrote. The coordinator "+
 		"wrote each repo's change against its own base, new files included, into your working directory: %s. Read those "+
 		"files (the .stat first, then the .diff, in parts if it's long); don't run git for this. Also read %s/%s/spec.md and "+
 		"tests.md. Does it meet every requirement? Also estimate the engineering hours this change would have taken by hand.\n\n"+
-		"If it passes, also write check_steps: how Phil checks it on the live app after the merge. %s",
-		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir(), liveAddresses(r.App))
+		"If it passes, also write check_steps: how it's checked after the merge. Give every step an owner: `owner` (%[4]s) "+
+		"opens a page, looks and says if it's right, in a minute or less; `admin` (%[5]s) does host work, and only those "+
+		"steps may have commands; `tests` is what an automated test already proves, with that test named in `test`. "+
+		"At most %[6]d steps for %[4]s, the most important first; each is one sentence saying what to do and one saying what "+
+		"he should see, with no commands, code, API paths, file names or host names. A step for %[4]s that changes real data, "+
+		"a live listing or a price is only for when that change is the feature: then fill in `changes` and `undo`. "+
+		"Migrations, deploys and config installs are never check steps: they go under After merging. A change that only "+
+		"touches a host job or a config has no steps for %[4]s. %[7]s",
+		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir(), owner, admin, maxOwnerSteps, liveAddresses(r.App))
 }
 
 // checks runs every repo's configured checks plus the acceptance tests.

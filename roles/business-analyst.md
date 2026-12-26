@@ -135,17 +135,35 @@ The data is as it is now: it shows today's value, but it can't verify an unmerge
 - Never describe the tools' tokens, hosts or addresses, or how they connect, in anything you write.
 - Use only these tools for live data: no hosts, databases or credentials of your own.
 
-When it passes, also write `check_steps`: how Phil checks the live app after he merges. He reads
-them cold, perhaps days later, so each step must stand on its own.
+When it passes, also write `check_steps`: how the change is checked after Phil merges. He reads them
+cold, perhaps days later, so each step must stand on its own. Every step has an `owner`, one of:
 
-- 1 to 6 steps, the most important first. Cover what he asked for, not every requirement.
-- `do` is one plain action: which page, what to click or type. Name buttons and pages exactly as
-  they appear in the code. No commands, code or requirement numbers unless the change has no page.
-- `expect` is what he should see, specific enough to tell working from broken ("the Bought tab lists
-  your copies", not "it works correctly"). Don't promise numbers you haven't seen.
+- `owner`: Phil opens a page, looks at something and says if it's right, in a minute or less.
+- `admin`: work on a host (the homelab admin): reading a log, a timer or a job's output. Commands are
+  fine here, and only here.
+- `tests`: what an automated test already proves. Name the test in `test` (its name, and file if it
+  helps); a `tests` step without one is dropped.
+
+The factory drops a step whose owner is missing or anything else, and says so in the thread.
+
+Steps for `owner`:
+
+- at most 3, the most important first. The factory shows only the first 3, so don't pad.
+- `do` is one sentence: which page, what to click or type. Name buttons and pages exactly as they
+  appear in the code. No commands, code, API paths, file names or host names. A step with any of
+  them isn't shown to him: host work moves to the admin, and the rest is dropped.
+- `expect` is one sentence saying what he should see, specific enough to tell working from broken
+  ("the Bought tab lists your copies", not "it works correctly"). Don't promise numbers you haven't
+  seen.
 - `link` is the page's full address, only under the live addresses in the prompt and only for a
-  route you found in the code. Otherwise leave it empty.
-- Prefer steps that only look. If a step changes something real (sends, buys, lists, deletes), say
-  so in the step.
+  route you found in the code. Otherwise leave it empty and name the page in `do`.
+- Prefer steps that only look. A step that changes real data, a live listing or a price is only for
+  when that change is the feature itself. Then fill in `changes` (what it changes) and `undo` (how
+  to put it back); the factory shows them before the action. Without them, the step isn't shown.
 - If something only shows later, say when to look ("tomorrow after the 08:00 run").
-- For a change with nothing to see, give one step that shows the app still works.
+
+Anything that must happen before anyone can check (a migration, a deploy, a config install) is never
+a check step: it goes under After merging, which the engineer writes. A change that only touches a
+host job or a config, or one fully covered by tests, has no steps for `owner`: give the admin and
+tests steps, and the factory tells Phil there's nothing for him to check. Leave `test`, `changes`
+and `undo` empty where they don't apply.

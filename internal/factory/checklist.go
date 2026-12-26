@@ -27,16 +27,29 @@ import (
 // A merged request isn't loaded again after a restart, so everything here works from the run log
 // (runlog.Checklist), not from Coordinator.reqs.
 
-// checkStep is one step of a checklist.
+// checkStep is one step of a checklist. Owner says who does it (stepOwner, stepAdmin or stepTests); it
+// is nil only on steps saved before owners existed, which are shown as they always were.
 type checkStep struct {
-	Do     string `json:"do"`
-	Expect string `json:"expect"`
-	Link   string `json:"link,omitempty"`
+	Owner   *string `json:"owner,omitempty"`
+	Do      string  `json:"do"`
+	Expect  string  `json:"expect"`
+	Link    string  `json:"link,omitempty"`
+	Test    string  `json:"test,omitempty"`    // the test that covers a stepTests step
+	Changes string  `json:"changes,omitempty"` // the real data an owner step changes (only when that's the feature)
+	Undo    string  `json:"undo,omitempty"`    // how to undo Changes
 }
 
+// Who does a step.
 const (
-	maxSteps    = 6
-	maxStepText = 400 // characters of a step's action or result
+	stepOwner = "owner" // the person who asked: a quick look at a page
+	stepAdmin = "admin" // host work
+	stepTests = "tests" // an automated test proves it
+)
+
+const (
+	maxSteps      = 12  // steps saved, all owners
+	maxOwnerSteps = 3   // steps the owner is asked to do
+	maxStepText   = 400 // characters of a step's action or result
 	// maxShippedDetail is how many unchecked requests an answer lists with their steps; the rest are
 	// titles only.
 	maxShippedDetail = 15
@@ -77,7 +90,8 @@ func liveLink(app *config.App, link string) string {
 	return ""
 }
 
-// saveSteps keeps the steps from a passed final check until the request merges.
+// saveSteps keeps the steps from a passed final check until the request merges. Every step is saved
+// with an owner ("" when it gave none), so it's never taken for one saved before owners existed.
 func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
 	var out []checkStep
 	for _, s := range steps {
@@ -85,6 +99,12 @@ func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
 		if s.Do == "" {
 			continue
 		}
+		owner := ""
+		if s.Owner != nil {
+			owner = strings.ToLower(strings.TrimSpace(*s.Owner))
+		}
+		s.Owner = &owner
+		s.Test, s.Changes, s.Undo = oneLine(s.Test, maxStepText), oneLine(s.Changes, maxStepText), oneLine(s.Undo, maxStepText)
 		s.Link = liveLink(r.App, s.Link)
 		if out = append(out, s); len(out) == maxSteps {
 			break
@@ -139,30 +159,52 @@ func stepParts(stored, issueURL string) []string {
 	return out
 }
 
-// postChecklist posts a request's steps with the Works / Something's wrong buttons.
-func (c *Coordinator) postChecklist(ctx context.Context, channel, thread, head, steps, issueURL, key string) {
-	parts := append([]string{head}, stepParts(steps, issueURL)...)
+// postChecklist posts a request's check with the Works / Something's wrong buttons.
+func (c *Coordinator) postChecklist(ctx context.Context, channel, thread string, parts []string, key string) {
 	if _, err := c.slack.Post(ctx, slackbot.Message{Channel: channel, ThreadTS: thread, Text: strings.Join(parts, "\n\n"),
 		Blocks: slackbot.CheckBlocks(parts, actWorks, actWrong, key)}); err != nil {
 		log.Printf("slack post: %v", err)
 	}
 }
 
-// askCheck asks Phil to check a request that just merged.
+// askCheck asks Phil to check a request that just merged: his steps with the buttons, plus the admin's
+// block and what the tests cover. A request with nothing for him isn't waiting for a check: its thread
+// says why, with no buttons.
 func (c *Coordinator) askCheck(ctx context.Context, r *Request, migrations bool) {
-	if err := c.log.AskCheck(r.App.IssueRepo, r.Issue, r.Channel, r.ThreadTS); err != nil {
-		log.Printf("runlog: %v", err)
-		return // the buttons couldn't work
-	}
 	k, _, err := c.log.Checklist(r.App.IssueRepo, r.Issue)
 	if err != nil {
 		log.Printf("runlog: %v", err)
+	}
+	p := planSteps(k.Steps)
+	state := runlog.CheckPending
+	if p.notNeeded() {
+		state = runlog.CheckNotNeeded
+	}
+	if err := c.log.AskCheck(r.App.IssueRepo, r.Issue, r.Channel, r.ThreadTS, state); err != nil {
+		log.Printf("runlog: %v", err)
+		return // the buttons couldn't work
+	}
+	if k, _, err = c.log.Checklist(r.App.IssueRepo, r.Issue); err != nil { // a state set earlier wins
+		log.Printf("runlog: %v", err)
+	}
+	owner, admin := c.ownerNames()
+	title := c.log.RequestTitle(r.App.IssueRepo, r.Issue)
+	if title == "" {
+		title = r.Title
+	}
+	context := fmt.Sprintf("Request: %s (%s), app: %s", oneLine(title, 80), r.Key(), c.appName(r.App.Key))
+	if k.State == runlog.CheckNotNeeded {
+		parts := append([]string{":mag: *Nothing for Phil to check*: " + notNeededReason(p, admin) + "."},
+			planParts(p, k.Steps, r.IssueURL, owner, admin, context)...)
+		c.sayIn(ctx, r.Channel, r.ThreadTS, strings.Join(parts, "\n\n"))
+		return
 	}
 	when := "once it's live"
 	if migrations {
 		when = "once it's live and the migration is applied"
 	}
-	c.postChecklist(ctx, r.Channel, r.ThreadTS, ":mag: *Check it* "+when+":", k.Steps, r.IssueURL, r.Key())
+	parts := append([]string{":mag: *Check it* " + when + ":"}, planParts(p, k.Steps, r.IssueURL, owner, admin, context)...)
+	c.postChecklist(ctx, r.Channel, r.ThreadTS, parts, r.Key())
 }
 
 // splitKey splits a request key, owner/repo#n.
@@ -185,6 +227,10 @@ func (c *Coordinator) checkAction(ctx context.Context, action, key, channel, thr
 	k, ok, err := c.log.Checklist(repo, issue)
 	if err != nil || !ok {
 		log.Printf("%s: %s pressed, no checklist (%v)", key, action, err)
+		return
+	}
+	if k.State == runlog.CheckNotNeeded { // nothing to check, so never marked as checked
+		log.Printf("%s: %s pressed, but it needs no check", key, action)
 		return
 	}
 	if action == actWorks {
@@ -530,7 +576,9 @@ func (c *Coordinator) postMerged(ctx context.Context, channel, ts, head string, 
 		if m.Check == runlog.CheckWrong {
 			h += "\nYou marked it as wrong: reply in its thread with what's wrong."
 		}
-		c.postChecklist(ctx, channel, ts, h, m.Steps, m.URL, fmt.Sprintf("%s#%d", m.IssueRepo, m.Issue))
+		owner, admin := c.ownerNames()
+		parts := append([]string{h}, listParts(planSteps(m.Steps), m.Steps, m.URL, owner, admin)...)
+		c.postChecklist(ctx, channel, ts, parts, fmt.Sprintf("%s#%d", m.IssueRepo, m.Issue))
 	}
 	// Lines are packed under Slack's limit, so a long week isn't cut off.
 	var b strings.Builder
@@ -561,6 +609,8 @@ func checkNote(state string) string {
 		return ", checked: something's wrong"
 	case runlog.CheckFixing:
 		return ", a fix is open"
+	case runlog.CheckNotNeeded:
+		return ", no check needed"
 	}
 	return ""
 }

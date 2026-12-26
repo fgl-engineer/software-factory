@@ -22,7 +22,7 @@ func TestFinalCheckPromptPerRepoBase(t *testing.T) {
 		config.Repo{Name: "app1", Upstream: "o/app1", Fork: "bot/app1"},
 		config.Repo{Name: "app2", Upstream: "o/app2", Fork: "bot/app2", Base: "develop"},
 	)
-	p := finalCheckPrompt(r)
+	p := (&Coordinator{}).finalCheckPrompt(r)
 	for _, want := range []string{"app1 (against upstream/main): `review/app1.stat`, `review/app1.diff`", "app2 (against upstream/develop): `review/app2.stat`",
 		"app1/docs/changes/2026-12-17-x/spec.md", "tests.md", "estimate"} {
 		if !strings.Contains(p, want) {
@@ -39,7 +39,7 @@ func TestFinalCheckPromptPerRepoBase(t *testing.T) {
 
 // R9: with no base anywhere, the final check still diffs against upstream/main.
 func TestFinalCheckPromptDefaultBase(t *testing.T) {
-	p := finalCheckPrompt(baseRequest(config.Repo{Name: "app1", Upstream: "o/app1", Fork: "bot/app1"}))
+	p := (&Coordinator{}).finalCheckPrompt(baseRequest(config.Repo{Name: "app1", Upstream: "o/app1", Fork: "bot/app1"}))
 	if !strings.Contains(p, "(against upstream/main)") || strings.Contains(p, "upstream/develop") || strings.Contains(p, "upstream/)") {
 		t.Fatalf("final-check prompt:\n%s", p)
 	}

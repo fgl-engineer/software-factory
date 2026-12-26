@@ -42,7 +42,7 @@ type Config struct {
 	// DataAccess, optional: read-only MCP servers some roles get (e.g. GET-only views of the apps).
 	DataAccess *DataAccess `yaml:"data_access"`
 	// StepOwners, optional: the names a PR's "After merging" steps may give as who does them.
-	// Unset: Owner and Admin.
+	// Unset: Owner and Admin. Check posts name the owner with the first and the admin with the second.
 	StepOwners []string `yaml:"step_owners"`
 }
 

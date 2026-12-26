@@ -60,11 +60,15 @@ const (
 "notes":{"type":"string","description":"For fail: each unmet requirement and what's missing. For pass: one or two sentences."},
 "estimate_hours":{"type":"number","description":"Engineering hours this change would have taken a competent engineer by hand, including requirements, spec, tests and review."},
 "estimate_reasoning":{"type":"string"},
-"check_steps":{"type":"array","description":"For pass: 1 to 6 steps Phil follows on the live app after the merge to see that it does what he asked. Empty for fail.","items":{"type":"object","properties":{
-  "do":{"type":"string","description":"One plain action: where to go and what to click or type."},
-  "expect":{"type":"string","description":"What he should see if it works."},
-  "link":{"type":"string","description":"Full address of the page, under one of the live addresses given in the prompt. Empty if there is none."}},
-  "required":["do","expect","link"]}}},
+"check_steps":{"type":"array","description":"For pass: the steps that check it after the merge, most important first: at most 3 for the owner (the person who asked) to look at on the live app, plus host steps for the admin and what the tests already prove. Empty for fail.","items":{"type":"object","properties":{
+  "owner":{"type":"string","enum":["owner","admin","tests"],"description":"Who does it. owner: the person who asked opens a page, looks and says if it's right, in a minute or less (at most 3 such steps). admin: host work (commands allowed). tests: an automated test already proves it."},
+  "do":{"type":"string","description":"One sentence: where to go and what to click or type. For owner: no commands, code, API paths, file names or host names."},
+  "expect":{"type":"string","description":"One sentence: what they should see if it works."},
+  "link":{"type":"string","description":"Full address of the page, under one of the live addresses given in the prompt. Empty if there is none."},
+  "test":{"type":"string","description":"For tests: the test that covers it (its name, and file if useful). Empty otherwise."},
+  "changes":{"type":"string","description":"For owner: the real data, live listing or price the step changes, only when that change is the feature itself. Empty if the step only looks."},
+  "undo":{"type":"string","description":"When changes is set: how to undo it. Empty otherwise."}},
+  "required":["owner","do","expect","link","test","changes","undo"]}}},
 "required":["status","notes","estimate_hours","estimate_reasoning","check_steps"]}`
 
 	schemaEngineer = `{"type":"object","properties":{
