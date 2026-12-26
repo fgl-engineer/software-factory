@@ -87,14 +87,20 @@ the merge, nor the **Works** button.
 ```
 Plan: Inventory rework
 After: #12
+Priority: high
 
 Part 1: Clean up the page
 What to do, in your words.
 
 Part 2: Prices from the new source
 After: 1, #13
+Priority: low
 What to do.
 ```
+
+`Priority` is optional too (see *Choosing what runs next*): above part 1 it's the level for every part,
+and directly under a part's title it's that part's own. A value other than `high`, `normal` or `low` is
+reported like other plan errors.
 
 `After` is optional: above part 1 it's for every part; directly under a part's title it's for that part,
 naming earlier parts by number and other requests with `#`. No role reads the plan. The factory lists
@@ -114,6 +120,32 @@ engineer's session for a request has been idle over `fresh_session_after_minutes
 negative: always resume), its next step starts a new session that catches up from the files:
 requirements, spec, tests, `git diff upstream/<base>` and any attachments. The business analyst
 always resumes, since its conversation holds Phil's answers.
+
+**Choosing what runs next.** The factory runs one step at a time. Every request has a level, `high`,
+`normal` (the default) or `low`. Steps run high before normal before low, and in the order they were
+queued within a level. Merge polling isn't affected.
+
+- `Priority: high` (or `normal`, `low`) as a line in a new request sets its level from the start; an
+  unreadable value is ignored. Parts of a split take the level of the request they came from; parts of
+  a plan take the plan's `Priority:` line unless they set their own.
+- Reply `high priority`, `normal priority` or `low priority` in a request's thread to change its level.
+  The factory confirms the new level. It applies to steps already queued and to every later step.
+- Reply `next` in a request's thread and its next step runs before everything else queued or held,
+  whatever the levels; with several, the most recent `next` goes first. It moves one step, once, and
+  doesn't change the level. If no step is queued for the request at that moment (awaiting approval, a
+  step running), the `next` is kept for the next step it queues, and the thread says so. On a request
+  that waits for others, nothing starts early: the reply names what it waits for and asks whether you
+  want those moved up too (reply `next` in their threads); the `next` is kept for when it starts.
+- These count only as the whole reply (any case, trailing punctuation allowed). A longer reply that
+  contains the words, such as "I think the next step should be smaller", is handled as before. Note
+  that a reply of just `next` is always this command, even as an answer to the analyst.
+- A running step is never interrupted: changes apply to the next step picked.
+- Mention the factory with `queue` (top level, same places and owners as `status`) for the step
+  running now, the queued steps in the order they will run (each with its step and level, and the one
+  with a `next` marked), whether the factory is paused for the usage limit and until when, and the
+  requests waiting for others with what they wait for. Empty sections say "none".
+- Levels and `next` marks are saved in `state/queue.json` (`requests`), so a restart and a usage-limit
+  pause keep them. An older file loads as all normal, in its saved order.
 
 **Status report.** Mention the factory with `status` (top level, in an app channel or the log
 channel) and it answers in a thread: *Waiting on you* (questions to answer, requirements to approve,
@@ -193,10 +225,11 @@ Any other failure blocks as before.
   it is in the past or more than 7 days away, 1 hour from now.
 - **Posts:** one in the request's thread and one in the log channel, with the waiting step and the
   resume time. The request keeps its stage; there's no warning and nothing to do.
-- **While paused** no role run starts. The interrupted job and every job queued meanwhile wait in
-  order (the interrupted one first). Merge polling keeps running. `retry` on a waiting request is
+- **While paused** no role run starts. The interrupted job and every job queued meanwhile wait, and
+  resume in the usual order (see *Choosing what runs next*): the interrupted one goes first within its
+  level, but after a `next` or a higher level, including ones set during the pause. Merge polling keeps running. `retry` on a waiting request is
   confirmed, not doubled; `retry` on a blocked request is queued; other replies on a waiting request
-  become notes for its run. `close` on a waiting request drops its held job. New requests still open their issue and approvals still work; their
+  become notes for its run. `close` on a waiting request drops its held job. `next` and `<level> priority` reorder the held jobs. New requests still open their issue and approvals still work; their
   confirmations give the resume time.
 - **Resume:** at the resume time the factory posts a "Resumed" line in the log channel and runs the
   waiting jobs. A run that hits the limit again extends the pause (no second thread post).
@@ -384,7 +417,7 @@ the engine is updated.
 | Task | Command (on the host) |
 | --- | --- |
 | Status / logs | `systemctl status software-factory@<suite>`, `journalctl -u software-factory@<suite> -f` |
-| Restart | `sudo systemctl restart software-factory@<suite>` (open requests are recovered from their issues; queued and held jobs, the usage-limit pause and Phil's notes come back from `state/queue.json`, and a step that was running runs again. Only a build with nothing saved, from an older engine or a lost state file, is marked blocked: reply `retry`) |
+| Restart | `sudo systemctl restart software-factory@<suite>` (open requests are recovered from their issues; queued and held jobs, the usage-limit pause, levels, `next` marks and Phil's notes come back from `state/queue.json`, and a step that was running runs again. Only a build with nothing saved, from an older engine or a lost state file, is marked blocked: reply `retry`) |
 | Run log | `sqlite3 ~<linux-user>/factory-data/factory.db 'select role, step, output_tokens, cost_usd from runs order by id desc limit 20'` |
 | Request worktrees | `~<linux-user>/factory-data/work/<app>-<issue>/` |
 | Work folder cleanup | Automatic, no config. When a request is done (merged, closed or split), the `node_modules` and `.venv` directories inside its worktrees are removed; everything else stays. Each start also sweeps the folders whose issue GitHub reports closed (unknown apps and unreadable issues are left for the next start). What was removed is listed in the folder's `deps-removed`, and a request that runs again reinstalls it from its lockfile (`npm ci`, `pnpm`/`yarn install`, `uv sync`, or a `.venv` with `pip`) before its next step. Logs: `journalctl -u software-factory@<suite> \| grep -E 'removed\|work sweep'` |

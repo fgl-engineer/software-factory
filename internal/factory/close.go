@@ -32,7 +32,7 @@ const (
 )
 
 // markClosed makes r done in memory, before anything else, so no job runs for it from here on: it
-// drops r's held jobs and saved notes. It reports whether a step for r is running, and false in ok
+// drops r's queued jobs, its `next` mark and saved notes. It reports whether a step for r is running, and false in ok
 // when r was already done.
 func (c *Coordinator) markClosed(r *Request) (running, ok bool) {
 	c.mu.Lock()
@@ -41,9 +41,9 @@ func (c *Coordinator) markClosed(r *Request) (running, ok bool) {
 		return false, false
 	}
 	r.Stage = "done"
-	r.Notes, r.taken, r.wait = nil, nil, nil
-	kept := c.held[:0]
-	for _, j := range c.held {
+	r.Notes, r.taken, r.wait, r.next = nil, nil, nil, 0
+	kept := c.queue[:0]
+	for _, j := range c.queue {
 		if j.req == r {
 			if r.pending--; r.pending < 0 {
 				r.pending = 0
@@ -52,7 +52,7 @@ func (c *Coordinator) markClosed(r *Request) (running, ok bool) {
 		}
 		kept = append(kept, j)
 	}
-	c.held = kept
+	c.queue = kept
 	out := c.outstanding[:0]
 	for _, j := range c.outstanding {
 		if j.req != r || j.id == c.current {

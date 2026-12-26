@@ -40,31 +40,28 @@ func (c *Coordinator) waiting(r *Request) bool {
 	if c.pausedUntil.IsZero() {
 		return false
 	}
-	for _, j := range c.held {
-		if j.req == r {
-			return true
-		}
-	}
-	return false
+	_, ok := c.queuedFor(r)
+	return ok
 }
 
-// hold keeps a job for when the factory resumes.
-func (c *Coordinator) hold(j job) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.held = append(c.held, j)
-}
-
-// pause starts (or extends) the usage-limit pause after j's run hit the limit. j goes to the front
-// of the held jobs, so it runs first when the factory resumes.
+// pause starts (or extends) the usage-limit pause after j's run hit the limit. j goes back into the
+// queue with its id, so it runs first within its level when the factory resumes, but after a `next`
+// or a higher level. A `next` mark it used is put back: the step didn't finish.
 func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 	r := j.req
 	j.afterLimit = true
 	c.mu.Lock()
 	c.pausedUntil = le.Resume
 	c.pauseSeq++
-	c.held = append([]job{j}, c.held...)
-	n := len(c.held)
+	if j.usedNext != 0 && r.next == 0 {
+		r.next = j.usedNext
+	}
+	j.usedNext, j.rerun = 0, false
+	c.queue = append(c.queue, j)
+	if c.current == j.id {
+		c.current = 0 // held, not running: a restart doesn't run it ahead of the queue
+	}
+	n := len(c.queue)
 	r.Notes = append(r.taken, r.Notes...)
 	r.taken = nil
 	again := r.limitNotified
@@ -83,28 +80,16 @@ func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 		r.Key(), roleDisplay[le.Role], le.Step, when, plural(n, "job")))
 }
 
-// drain ends the pause and runs the held jobs in order, stopping if one hits the limit again.
+// drain ends the pause; the loop then runs the queued jobs in their order (priority.go), pausing
+// again if one hits the limit.
 func (c *Coordinator) drain(ctx context.Context) {
 	c.mu.Lock()
 	c.pausedUntil = time.Time{}
-	n := len(c.held)
+	n := len(c.queue)
 	c.mu.Unlock()
 	c.persist()
 	c.logPost(ctx, fmt.Sprintf("Resumed after the Claude usage limit. %s waiting.", plural(n, "job")))
-	for {
-		c.mu.Lock()
-		if !c.pausedUntil.IsZero() || len(c.held) == 0 {
-			c.mu.Unlock()
-			return
-		}
-		j := c.held[0]
-		c.held = c.held[1:]
-		c.mu.Unlock()
-		if j.afterLimit && j.req != nil {
-			c.event(j.req, runlog.ActorFactory, "resume")
-		}
-		c.do(ctx, j)
-	}
+	c.signal()
 }
 
 // resumesAt is "15:04 MST (in about 2 h 1 min)" for messages.

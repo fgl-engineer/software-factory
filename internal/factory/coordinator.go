@@ -51,7 +51,9 @@ type job struct {
 	req  *Request
 	text string
 
-	afterLimit bool // held after its run hit the usage limit: records "resume" when it runs again
+	afterLimit bool  // held after its run hit the usage limit: records "resume" when it runs again
+	usedNext   int64 // the request's `next` mark this job used when it was picked (priority.go)
+	rerun      bool  // it was running when the factory restarted: it runs first
 }
 
 // retryBA is the business analyst's job text for a `retry` (part of no request).
@@ -70,11 +72,17 @@ type Coordinator struct {
 	reqs map[string]*Request // channel/thread -> request
 	jobs chan job
 
-	// The usage-limit pause. pausedUntil is zero when not paused; held are the jobs waiting
-	// for the resume, in order (only the loop goroutine changes them; guarded by mu).
+	// The usage-limit pause. pausedUntil is zero when not paused; queued jobs wait meanwhile
+	// (guarded by mu).
 	pausedUntil time.Time
 	pauseSeq    int
-	held        []job
+
+	// Request jobs queued and not running, paused or not; ordered() decides their run order
+	// (priority.go). wake tells the loop there may be one to pick. nextSeq numbers `next` marks
+	// (guarded by mu).
+	queue   []job
+	wake    chan struct{}
+	nextSeq int64
 
 	// The saved queue (persist.go): every request job from enqueue until it finishes, in order,
 	// and the one running now (guarded by mu).
@@ -97,7 +105,7 @@ type Coordinator struct {
 
 func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, run Runner, roles map[string]string, rules string) *Coordinator {
 	return &Coordinator{cfg: cfg, slack: s, log: l, run: run, roles: roles, rules: rules,
-		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200), now: time.Now, after: time.After,
+		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200), wake: make(chan struct{}, 1), now: time.Now, after: time.After,
 		cleaning: map[string]bool{}, sweepDone: make(chan struct{})}
 }
 
@@ -115,20 +123,28 @@ func (c *Coordinator) add(r *Request) {
 	c.reqs[threadKey(r.Channel, r.ThreadTS)] = r
 }
 
+// enqueue queues a job. Request jobs go into the ordered queue (priority.go); polls go through the
+// channel, so priorities never hold them up.
 func (c *Coordinator) enqueue(j job) {
-	if j.req != nil && j.id == 0 {
-		c.mu.Lock()
+	if j.req == nil {
+		select {
+		case c.jobs <- j:
+		default:
+			c.slack.Errorf(c.ctx, c.cfg.LogChannel.ID, "job queue full; dropped %s", j.kind)
+		}
+		return
+	}
+	c.mu.Lock()
+	if j.id == 0 {
 		c.lastID++
 		j.id = c.lastID
-		c.mu.Unlock()
 	}
-	c.track(j, +1)
-	select {
-	case c.jobs <- j:
-	default:
-		c.track(j, -1)
-		c.slack.Errorf(c.ctx, c.cfg.LogChannel.ID, "job queue full; dropped %s for %s", j.kind, j.req.Key())
-	}
+	c.mu.Unlock()
+	c.track(j, +1) // counted before the loop can pick it
+	c.mu.Lock()
+	c.queue = append(c.queue, j)
+	c.mu.Unlock()
+	c.signal()
 }
 
 // track counts a request's outstanding jobs, for the status report: a job counts from enqueue
@@ -167,9 +183,9 @@ func (c *Coordinator) setRunning(r *Request, on bool) {
 	c.mu.Unlock()
 }
 
-// Run recovers open requests, then works through jobs one at a time until ctx ends. While
-// paused for the Claude usage limit, role jobs are held (polls still run) until the resume timer
-// fires.
+// Run recovers open requests, then works through jobs one at a time until ctx ends, request jobs in
+// priority order (priority.go). While paused for the Claude usage limit, request jobs stay queued
+// (polls still run) until the resume timer fires.
 func (c *Coordinator) Run(ctx context.Context) {
 	saved := c.loadState()
 	c.recover(ctx, saved.savedKeys())
@@ -223,16 +239,16 @@ func (c *Coordinator) Run(ctx context.Context) {
 			scheduleDaily()
 		case <-tick.C:
 			c.enqueue(job{kind: "poll"})
-		case j := <-c.jobs:
-			if _, paused := c.paused(); paused && j.kind != "poll" {
-				if j.req != nil && c.isDone(j.req) {
-					c.track(j, -1)
-					continue
-				}
-				c.hold(j)
-				continue
-			}
+		case j := <-c.jobs: // polls: they run while paused too
 			c.do(ctx, j)
+		case <-c.wake:
+			if j, ok := c.pick(); ok {
+				if j.afterLimit {
+					c.event(j.req, runlog.ActorFactory, "resume")
+				}
+				c.do(ctx, j)
+				c.signal() // come back for the next one
+			}
 		case <-resume:
 			resume = nil
 			c.drain(ctx)
@@ -326,6 +342,11 @@ func (c *Coordinator) NewRequestFiles(channel, user, ts, text string, files []sl
 		return
 	}
 	if c.cfg.IsOwner(user) && len(files) == 0 && (app != nil || channel == c.cfg.LogChannel.ID) {
+		if isQueueCommand(text) {
+			log.Printf("queue requested in %s", channel)
+			go c.postQueue(channel, ts)
+			return
+		}
 		if p, ok := c.shippedQuestion(text); ok {
 			go c.postShipped(channel, ts, p)
 			return
@@ -350,23 +371,25 @@ func (c *Coordinator) NewRequestFiles(channel, user, ts, text string, files []sl
 		if text == "" {
 			text = "(See the attached files.)"
 		}
-		_, _ = c.openRequest(ctx, app, channel, ts, text, files, openOpts{after: afterLines(app.IssueRepo, text)})
+		_, _ = c.openRequest(ctx, app, channel, ts, text, files, openOpts{after: afterLines(app.IssueRepo, text), priority: priorityLine(text)})
 	}()
 }
 
 // openOpts is what openRequest knows about a request besides its message.
 type openOpts struct {
-	from  string     // a line naming where it came from (a split, a fix), added to the issue body
-	after []string   // the requests it waits for (waits.go)
-	plan  *splitPlan // it's a plan: propose this instead of asking the analyst (plan.go)
-	title string     // its title, when that isn't the text's first line
+	from     string     // a line naming where it came from (a split, a fix), added to the issue body
+	after    []string   // the requests it waits for (waits.go)
+	plan     *splitPlan // it's a plan: propose this instead of asking the analyst (plan.go)
+	title    string     // its title, when that isn't the text's first line
+	priority string     // its level: high, low, or "" for normal (priority.go)
 }
 
 // openRequest opens a request for a message that's already in Slack (channel, ts): the issue, the
 // run log row, the "Opened" post in its thread, and the business analyst's first job (saved for later
 // when the request waits for others).
 func (c *Coordinator) openRequest(ctx context.Context, app *config.App, channel, ts, text string, files []slackbot.File, o openOpts) (*Request, error) {
-	r := &Request{App: app, Channel: channel, ThreadTS: ts, Title: Title(text), Slug: Slugify(Title(text)), Date: today(), Stage: "requirements", Text: text}
+	r := &Request{App: app, Channel: channel, ThreadTS: ts, Title: Title(text), Slug: Slugify(Title(text)), Date: today(), Stage: "requirements", Text: text,
+		Priority: o.priority}
 	if o.title != "" {
 		r.Title, r.Slug = Title(o.title), Slugify(Title(o.title))
 	}
@@ -454,6 +477,16 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 			go c.finishClose(ctx, r, closeByOwner, running)
 		}
 		return
+	}
+	if c.stage(r) != "done" {
+		if isNextCommand(text) {
+			c.setNext(ctx, r, ts)
+			return
+		}
+		if level, ok := priorityReply(text); ok {
+			c.setPriority(ctx, r, ts, level)
+			return
+		}
 	}
 	if c.waitReply(ctx, r, ts, text) {
 		return

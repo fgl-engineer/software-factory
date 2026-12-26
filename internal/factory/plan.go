@@ -19,12 +19,14 @@ import (
 //
 //	Plan: Inventory rework
 //	After: #12                 (optional: every part waits for this)
+//	Priority: high             (optional: every part's level, unless it sets its own)
 //
 //	Part 1: Clean up the page
 //	What to do, in any words.
 //
 //	Part 2: Prices from the new source
 //	After: 1, #13              (optional: parts of this plan, or other requests)
+//	Priority: low              (optional: this part's level)
 //	What to do.
 //
 // It's read by code, not by a role, so each part is posted word for word and costs nothing. From there
@@ -61,6 +63,14 @@ func parsePlan(repo, text string) (title string, p *splitPlan, ok bool, err erro
 			continue
 		}
 		if len(bodies) == 0 {
+			if pl := priorityLineRE.FindStringSubmatch(l); pl != nil {
+				level, ok := parseLevel(pl[1])
+				if !ok {
+					return title, nil, true, fmt.Errorf("I can't read %q above part 1: it takes `Priority: high`, `normal` or `low`", strings.TrimSpace(l))
+				}
+				p.Priority = level
+				continue
+			}
 			if a := afterLineRE.FindStringSubmatch(l); a != nil {
 				refs, isRefs := parseRefs(repo, a[1])
 				if !isRefs {
@@ -72,6 +82,17 @@ func parsePlan(repo, text string) (title string, p *splitPlan, ok bool, err erro
 		}
 		i := len(bodies) - 1
 		if len(bodies[i]) == 0 && strings.TrimSpace(l) == "" {
+			continue
+		}
+		if pl := priorityLineRE.FindStringSubmatch(l); pl != nil && len(bodies[i]) == 0 {
+			level, ok := parseLevel(pl[1])
+			if !ok {
+				return title, nil, true, fmt.Errorf("I can't read %q in part %d: it takes `Priority: high`, `normal` or `low`", strings.TrimSpace(l), i+1)
+			}
+			if level == "" {
+				level = prioNormal // kept, so it overrides the plan's default
+			}
+			p.Features[i].Priority = level
 			continue
 		}
 		if a := afterLineRE.FindStringSubmatch(l); a != nil && len(bodies[i]) == 0 {
@@ -181,6 +202,6 @@ func (c *Coordinator) newPlan(ctx context.Context, app *config.App, channel, ts,
 	if title == "" {
 		title = fmt.Sprintf("%d requests", len(p.Features))
 	}
-	_, _ = c.openRequest(ctx, app, channel, ts, text, nil, openOpts{plan: p, title: "Plan: " + title})
+	_, _ = c.openRequest(ctx, app, channel, ts, text, nil, openOpts{plan: p, title: "Plan: " + title, priority: p.Priority})
 	return true
 }

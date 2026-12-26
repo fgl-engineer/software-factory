@@ -106,6 +106,8 @@ type splitFeature struct {
 	Request string   `json:"request"`
 	After   []int    `json:"after,omitempty"` // the features (from 1) that must merge before this one starts
 	Refs    []string `json:"refs,omitempty"`  // other requests that must (a plan's; the analyst doesn't set it)
+
+	Priority string `json:"priority,omitempty"` // a plan part's own level (the analyst doesn't set it)
 }
 
 type baCheckOut struct {

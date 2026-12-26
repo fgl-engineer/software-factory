@@ -30,6 +30,16 @@ type savedState struct {
 	Notes       map[string][]string `json:"notes,omitempty"`
 
 	Waits map[string]*waitState `json:"waits,omitempty"` // requests waiting for others (waits.go)
+
+	// Requests' levels and `next` marks (priority.go), for requests that have either. A file without
+	// it loads as normal, no marks.
+	Requests map[string]savedRequest `json:"requests,omitempty"`
+}
+
+// savedRequest is a request's place in the order: its level ("" normal) and its `next` mark.
+type savedRequest struct {
+	Priority string `json:"priority,omitempty"`
+	Next     int64  `json:"next,omitempty"`
 }
 
 var stateFileMu sync.Mutex
@@ -39,7 +49,7 @@ func (c *Coordinator) stateFile() string { return filepath.Join(c.cfg.DataDir, "
 // persist saves the current queue. Callers must not hold c.mu.
 func (c *Coordinator) persist() {
 	c.mu.Lock()
-	st := savedState{PausedUntil: c.pausedUntil, Notes: map[string][]string{}, Waits: map[string]*waitState{}}
+	st := savedState{PausedUntil: c.pausedUntil, Notes: map[string][]string{}, Waits: map[string]*waitState{}, Requests: map[string]savedRequest{}}
 	for _, j := range c.outstanding {
 		st.Jobs = append(st.Jobs, savedJob{ID: j.id, Kind: j.kind, Key: j.req.Key(), Text: j.text, AfterLimit: j.afterLimit,
 			Running: j.id == c.current})
@@ -47,6 +57,9 @@ func (c *Coordinator) persist() {
 	for _, r := range c.reqs {
 		if r.wait != nil && r.Stage != "done" {
 			st.Waits[r.Key()] = r.wait
+		}
+		if (r.Priority != "" || r.next != 0) && r.Stage != "done" {
+			st.Requests[r.Key()] = savedRequest{Priority: r.Priority, Next: r.next}
 		}
 		if n := append(append([]string{}, r.taken...), r.Notes...); len(n) > 0 && r.Stage != "done" {
 			st.Notes[r.Key()] = n
@@ -101,9 +114,9 @@ func (st savedState) savedKeys() map[string]bool {
 	return keys
 }
 
-// restore puts the saved queue back after recover: notes onto their requests, then the jobs in
-// order, held if the pause is still on, queued otherwise. Jobs for requests that are gone or done
-// are dropped.
+// restore puts the saved queue back after recover: notes, waits, levels and `next` marks onto their
+// requests, then the jobs into the queue (they wait there while the pause is still on). Jobs for
+// requests that are gone or done are dropped.
 func (c *Coordinator) restore(st savedState) {
 	c.mu.Lock()
 	byKey := map[string]*Request{}
@@ -120,12 +133,22 @@ func (c *Coordinator) restore(st savedState) {
 			r.wait = w
 		}
 	}
+	for k, s := range st.Requests {
+		if s.Next > c.nextSeq {
+			c.nextSeq = s.Next
+		}
+		if r := byKey[k]; r != nil && r.Stage != "done" {
+			if p, ok := parseLevel(s.Priority); ok {
+				r.Priority = p
+			}
+			r.next = s.Next
+		}
+	}
 	paused := !st.PausedUntil.IsZero() && st.PausedUntil.After(c.now())
 	if paused {
 		c.pausedUntil = st.PausedUntil
 		c.pauseSeq++
 	}
-	var queue []job
 	var rerun []*Request
 	for _, s := range st.Jobs {
 		r := byKey[s.Key]
@@ -135,23 +158,16 @@ func (c *Coordinator) restore(st savedState) {
 		if s.ID > c.lastID {
 			c.lastID = s.ID
 		}
-		j := job{id: s.ID, kind: s.Kind, req: r, text: s.Text, afterLimit: s.AfterLimit}
-		if paused {
-			r.pending++
-			c.outstanding = append(c.outstanding, j)
-			c.held = append(c.held, j)
-		} else {
-			queue = append(queue, j)
-		}
+		j := job{id: s.ID, kind: s.Kind, req: r, text: s.Text, afterLimit: s.AfterLimit, rerun: s.Running}
+		r.pending++
+		c.outstanding = append(c.outstanding, j)
+		c.queue = append(c.queue, j)
 		if s.Running {
 			rerun = append(rerun, r)
 		}
 	}
 	c.mu.Unlock()
-
-	for _, j := range queue {
-		c.enqueue(j)
-	}
+	c.signal()
 	if n := len(st.Jobs); n > 0 {
 		log.Printf("restored %d saved job(s); paused=%t", n, paused)
 	}

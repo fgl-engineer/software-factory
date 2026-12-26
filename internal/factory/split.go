@@ -29,8 +29,9 @@ type splitPlan struct {
 	Why      string         `json:"why"`
 	Features []splitFeature `json:"features"`
 	Opened   []splitOpened  `json:"opened,omitempty"`
-	After    []string       `json:"after,omitempty"` // requests every part waits for
-	Plan     bool           `json:"plan,omitempty"`  // Phil's own plan (plan.go)
+	After    []string       `json:"after,omitempty"`    // requests every part waits for
+	Plan     bool           `json:"plan,omitempty"`     // Phil's own plan (plan.go)
+	Priority string         `json:"priority,omitempty"` // the parts' level, unless a part sets its own: the origin's, or the plan's
 }
 
 type splitOpened struct {
@@ -88,7 +89,10 @@ func featureText(f splitFeature) string {
 
 // proposeSplit posts the analyst's split for Phil to approve. Nothing is opened yet.
 func (c *Coordinator) proposeSplit(ctx context.Context, r *Request, why, title string, fs []splitFeature) error {
-	if err := c.writeSplit(r, &splitPlan{Why: strings.TrimSpace(why), Features: fs}); err != nil {
+	c.mu.Lock()
+	level := r.Priority
+	c.mu.Unlock()
+	if err := c.writeSplit(r, &splitPlan{Why: strings.TrimSpace(why), Features: fs, Priority: level}); err != nil {
 		return err
 	}
 	if t := strings.TrimSpace(title); t != "" && t != r.Title {
@@ -128,10 +132,17 @@ func (c *Coordinator) splitGate(ctx context.Context, r *Request) error {
 	fs := p.Features
 	var list strings.Builder
 	for i, f := range fs {
-		fmt.Fprintf(&list, "%d. %s%s\n", i+1, firstLine(featureText(f)), afterNote(r.App.IssueRepo, f))
+		level := ""
+		if f.Priority != "" && f.Priority != levelName(p.Priority) {
+			level = fmt.Sprintf(" _(%s priority)_", levelName(f.Priority))
+		}
+		fmt.Fprintf(&list, "%d. %s%s%s\n", i+1, firstLine(featureText(f)), afterNote(r.App.IssueRepo, f), level)
 	}
 	if len(p.After) > 0 {
 		fmt.Fprintf(&list, "All of them wait for %s.\n", shortKeys(r.App.IssueRepo, p.After))
+	}
+	if p.Priority != "" {
+		fmt.Fprintf(&list, "All of them are %s priority unless marked.\n", p.Priority)
 	}
 	c.setStage(ctx, r, "approval")
 	if p.Plan {
@@ -237,7 +248,14 @@ func (c *Coordinator) approveSplit(ctx context.Context, r *Request) {
 			c.splitFailed(ctx, r, p, fmt.Sprintf("posting %q: %v", firstLine(text), err))
 			return
 		}
-		nr, err := c.openRequest(ctx, r.App, r.Channel, ts, text, nil, openOpts{from: from, after: p.waitsFor(f)})
+		level := f.Priority
+		if level == "" {
+			level = p.Priority
+		}
+		if level == prioNormal {
+			level = ""
+		}
+		nr, err := c.openRequest(ctx, r.App, r.Channel, ts, text, nil, openOpts{from: from, after: p.waitsFor(f), priority: level})
 		if err != nil {
 			c.splitFailed(ctx, r, p, fmt.Sprintf("opening %q: %v", firstLine(text), err))
 			return

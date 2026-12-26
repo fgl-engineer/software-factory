@@ -24,12 +24,14 @@ type Request struct {
 	Notes    []string // Phil's messages that arrived while a step was running
 	Tests    []TestCommand
 	Text     string // Phil's original request
+	Priority string // high, low, or "" for normal (priority.go; guarded by Coordinator.mu)
 
 	taken         []string // notes the current job's prompts used; put back if the run hits the usage limit
 	limitNotified bool     // the thread was told about the current usage-limit pause
 	pending       int      // jobs queued, held or running for this request (guarded by Coordinator.mu)
 	running       bool     // one of them is running now
 	splitting     bool     // an approved split is opening its threads (guarded by Coordinator.mu)
+	next          int64    // its `next` mark, 0 for none; higher is more recent (priority.go; guarded by Coordinator.mu)
 
 	wait *waitState // what it waits for before its next step; nil when it isn't waiting (guarded by Coordinator.mu)
 
